@@ -8,8 +8,6 @@ import os
 from cartopy import crs as ccrs
 import matplotlib.pyplot as plt
 from matplotlib.tri import Triangulation
-from pynextsim.nextsim_mesh import NextsimMesh
-from netCDF4 import Dataset
 import numpy as np
 import pandas as pd
 from scipy.spatial import KDTree, cKDTree
@@ -77,6 +75,8 @@ class MeshFileList:
             self.read_one_file(idate)
 
     def read_one_file(self, idate):
+        from pynextsim.nextsim_mesh import NextsimMesh
+        
         ifile = self.files[self.dates.index(idate)]
         try:
             m = NextsimMesh(ifile)
@@ -1020,6 +1020,8 @@ def qval_on_l(x, a, b):
     return -a*x + b
 
 def pair_from_nextsim_snapshots(f0, f1, d0, d1, r_min=0.12, a_max=200e6, exclude_regions=None):
+    from pynextsim.nextsim_mesh import NextsimMesh
+
     m0 = NextsimMesh(f0)
     m1 = NextsimMesh(f1)
     x0 = m0.nodes_x
