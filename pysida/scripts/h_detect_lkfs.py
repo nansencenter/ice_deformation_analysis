@@ -22,13 +22,15 @@ class Runner(BaseRunner):
         # higher value decrease the number of elements but may exclude some
         # errorneous triangles appearing between RS2 swaths
         min_area = 0,
-        # maximum area of triangle element to select for computing deformation
+        # maximum edge length of triangle element to select for computing deformation (m)
         # lower value decrease the number of elements but may exclude some
         # errorneous triangles appearing between RS2 swaths
-        max_area = 300e6,
-        # minimum area/perimeter ratio to select for computing deformation
+        # (replaces max_area = 300e6)
+        max_edge = 26e3,
+        # minimum angle of triangle element to select for computing deformation (deg)
         # lower value allow sharper angles in triangles and increases number of elements
-        min_ap_ratio = 0.12,
+        # (replaces min_ap_ratio = 0.12)
+        min_angle = 10,
         # minimum distance from coast
         min_dist=0,
         # minimum displacement between nodes

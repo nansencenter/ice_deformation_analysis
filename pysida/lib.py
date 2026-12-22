@@ -12,8 +12,9 @@ import numpy as np
 import pandas as pd
 from scipy.spatial import KDTree, cKDTree
 from scipy.optimize import curve_fit
+import warnings
 
-DAY_SECONDS = 24 * 60 * 60
+from pysida.deformation import DAY_SECONDS, MAX_EDGE, MIN_ANGLE, invariants, good_triangles
 DIST2COAST_NC = None
 
 
@@ -49,7 +50,8 @@ class Pair:
         plt.triplot(self.x0, self.y0, self.t, mask=~self.g)
 
     def get_speed(self, factor=1):
-        time_delta = (self.d1 - self.d0).total_seconds()
+        """ Node velocities (m/day) times factor """
+        time_delta = (self.d1 - self.d0).total_seconds() / DAY_SECONDS
         u = (self.x1 - self.x0) / time_delta * factor
         v = (self.y1 - self.y0) / time_delta * factor
         return u, v
@@ -115,22 +117,61 @@ class MeshFileList:
         return self.data[idate]['x'], self.data[idate]['y'], self.data[idate]['i']
 
 
+# Names of deformation fields before version 0.2 (values in 1/s) and their new names (1/day)
+_LEGACY_DEFOR_NAMES = {'e1': 'div', 'e2': 'shear', 'e3': 'vort'}
+_LEGACY_GRADIENTS = ('ux', 'uy', 'vx', 'vy')
+
+
 class Defor:
-    e1: np.ndarray
-    e2: np.ndarray
-    e3: np.ndarray
+    """ Deformation on the elements of a Pair. All rates in 1/day.
+
+    div, shear, vort : divergence, maximum shear, vorticity
+    ux, uy, vx, vy : velocity gradients
+
+    Objects saved by older versions (fields e1, e2, e3 and gradients in 1/s) are
+    converted when unpickled. The old names e1, e2, e3 still work, return values
+    in the OLD units (1/s) and raise a DeprecationWarning.
+    """
+    div: np.ndarray
+    shear: np.ndarray
+    vort: np.ndarray
     ux: np.ndarray
     uy: np.ndarray
     vx: np.ndarray
     vy: np.ndarray
 
     def __init__(self, **kwargs):
-        self.__dict__.update(kwargs)
+        self.__setstate__(kwargs)
 
-    def tripcolor(self, p, vmin=0, vmax=0.1, name='e1', units='d', cmap='plasma_r'):
-        v = np.array(self.__dict__[name])
-        if units == 'd':
-            v *= DAY_SECONDS
+    def __setstate__(self, state):
+        state = dict(state)
+        if any(k in state for k in _LEGACY_DEFOR_NAMES):
+            # old object: e1/e2/e3 and gradients in 1/s
+            for old, new in _LEGACY_DEFOR_NAMES.items():
+                if old in state:
+                    state[new] = state.pop(old) * DAY_SECONDS
+            for name in _LEGACY_GRADIENTS:
+                if name in state:
+                    state[name] = state[name] * DAY_SECONDS
+        self.__dict__.update(state)
+
+    def _legacy(self, old):
+        new = _LEGACY_DEFOR_NAMES[old]
+        warnings.warn(f'Defor.{old} is deprecated: use Defor.{new} (in 1/day). '
+                      f'Defor.{old} returns values in 1/s.', DeprecationWarning, stacklevel=3)
+        return self.__dict__[new] / DAY_SECONDS
+
+    e1 = property(lambda self: self._legacy('e1'))
+    e2 = property(lambda self: self._legacy('e2'))
+    e3 = property(lambda self: self._legacy('e3'))
+
+    @property
+    def total(self):
+        """ Total deformation, sqrt(div^2 + shear^2) (1/day) """
+        return np.hypot(self.div, self.shear)
+
+    def tripcolor(self, p, vmin=0, vmax=0.1, name='shear', cmap='plasma_r'):
+        v = np.array(getattr(self, name))
         plt.tripcolor(p.x0, p.y0, v, triangles=p.t, mask=~p.g, vmin=vmin, vmax=vmax, cmap=cmap)
 
 
@@ -143,9 +184,9 @@ class MarsanPair:
     vx: np.ndarray
     uy: np.ndarray
     vy: np.ndarray
-    e1: np.ndarray
-    e2: np.ndarray
-    e3: np.ndarray
+    div: np.ndarray
+    shear: np.ndarray
+    vort: np.ndarray
 
 
 class PairFilter:
@@ -157,9 +198,10 @@ class PairFilter:
     max_time_diff = 4.5
     # aggregation window (days)
     window = '3D'
-    # minimum area/perimeter ratio to select for computing deformation
+    # minimum angle of a triangle (degrees) to select for computing deformation
     # lower value allow sharper angles in triangles and increases number of elements
-    min_ap_ratio = 0.18
+    # (replaces min_ap_ratio; 0.18 corresponds to about 20 degrees)
+    min_angle = 20
     # minimum distance from coast
     min_dist=100
     # minimum displacement between nodes
@@ -175,9 +217,16 @@ class PairFilter:
     exclude_regions = None
 
     def __init__(self, pairs, defor, resolution=10000, **kwargs):
-        self.__dict__.update(kwargs)
+        """ Defaults depending on resolution (can be overridden in kwargs):
+        min_area = resolution**2 / 15 (m2), max_edge = 6 * resolution (m)
+        (max_edge replaces max_area = 15 * resolution**2) """
         self.min_area = resolution ** 2 / 15
-        self.max_area = resolution ** 2 * 15
+        self.max_edge = resolution * 6
+        self.dist2coast = None
+        for old in ('min_ap_ratio', 'max_area'):
+            if old in kwargs:
+                raise ValueError(f'PairFilter: {old} is replaced by min_angle and max_edge')
+        self.__dict__.update(kwargs)
         self.pdefor_src = self.merge_pairs_defor(pairs, defor)
         if self.dist2coast_path is not None:
             self.dist2coast = np.load(self.dist2coast_path)
@@ -201,9 +250,8 @@ class PairFilter:
                 (date <= p.d1 < (date + pd.Timedelta(self.window)))
                 ):
                 gpi = (
-                    (p.a >= self.min_area) *
-                    (p.a <= self.max_area) *
-                    (np.sqrt(p.a)/p.p >= self.min_ap_ratio)
+                    (np.abs(p.a) >= self.min_area) *
+                    good_triangles(p.x0, p.y0, p.t, self.max_edge, self.min_angle)
                 )
 
                 xel = p.x0[p.t].mean(axis=1)
@@ -272,9 +320,9 @@ class MarsanSpatialScaling:
             m['uy'].append(p.uy[p.g])
             m['vx'].append(p.vx[p.g])
             m['vy'].append(p.vy[p.g])
-            m['e1'].append(p.e1[p.g])
-            m['e2'].append(p.e2[p.g])
-            m['e3'].append(p.e3[p.g])
+            m['div'].append(p.div[p.g])
+            m['shear'].append(p.shear[p.g])
+            m['vort'].append(p.vort[p.g])
 
         for key in m:
             m[key] = np.hstack(m[key])
@@ -292,7 +340,7 @@ class MarsanSpatialScaling:
 
     def coarse_grain(self, merged, scales):
         # remove extreme outliers
-        me_e4 = np.hypot(merged.e1, merged.e2)
+        me_e4 = np.hypot(merged.div, merged.shear)
         gpi = (
             (me_e4 > np.percentile(me_e4, self.perc_lim[0])) * 
             (me_e4 < np.percentile(me_e4, self.perc_lim[1])) *
@@ -325,8 +373,7 @@ class MarsanSpatialScaling:
 
             gpi = np.isfinite(grids['a'])
             ux, uy, vx, vy = [grids[i][gpi] for i in vel_grad_names]
-            e1, e2, _ = get_deformation(ux, uy, vx, vy)
-            etot[scale] = np.hypot(e1, e2) * DAY_SECONDS
+            etot[scale] = invariants(ux, uy, vx, vy)[3]
 
             etot_grid[scale] = np.zeros_like(grids['a']) + np.nan
             etot_grid[scale][gpi] = etot[scale]
@@ -418,7 +465,7 @@ class GetSatPairs:
         - remove individual points whose displacement magnitude is below d_min
         - optionally thin points using a Poisson-disk sampler (poisson_disk_radius)
         - compute a triangulation and associated triangle metrics, and keep only
-          triangles whose circumradius r >= r_min and area a <= a_max
+          triangles whose longest edge <= max_edge and smallest angle >= min_angle
         - construct and return a Pair object containing filtered coordinates,
           dates, triangulation arrays and boolean mask of good triangles (g)
     Attributes
@@ -433,12 +480,14 @@ class GetSatPairs:
     min_size : int = 100
         Minimum required number of matching points between two images after all
         per-point filtering steps. Pairs with fewer points are discarded.
-    r_min : float = 0.12
-        Minimum allowed triangle circumradius (in same coordinate units as x/y)
-        used to reject triangles considered too small or ill-conditioned.
-    a_max : float = 200e6
-        Maximum allowed triangle area used to reject triangles that are overly
-        large (which can indicate bad triangulation or degenerate geometry).
+    max_edge : float = 20e3
+        Maximum allowed length of a triangle edge (same units as x/y), used to reject
+        overly large triangles (which can indicate bad triangulation). Replaces
+        a_max (200e6 m2 corresponds to an equilateral triangle with 21.5 km edges).
+    min_angle : float = 10
+        Minimum allowed angle of a triangle (degrees), used to reject thin,
+        ill-conditioned triangles. Replaces r_min (sqrt(area)/perimeter; 0.12
+        corresponds to about 10 degrees).
     d_min : float = 200
         Minimum displacement magnitude (same units as coordinates) for an
         individual point to be retained in a pair. Points moving less than this
@@ -474,7 +523,7 @@ class GetSatPairs:
         - t : triangulation connectivity (triangle vertex indices)
         - a : triangle areas (float32)
         - p : triangle perimeters or other per-triangle metric (float32)
-        - g : boolean mask indicating triangles that pass r_min/a_max filters
+        - g : boolean mask indicating triangles that pass max_edge/min_angle filters
     - The class does not validate types of DataFrame columns beyond relying on
       operations (comparisons, indexing, numpy routines). Upstream validation of
       types and units is recommended.
@@ -488,8 +537,8 @@ class GetSatPairs:
     min_time_diff = 0.5
     max_time_diff = 7
     min_size = 100
-    r_min = 0.12
-    a_max = 200e6
+    max_edge = MAX_EDGE
+    min_angle = MIN_ANGLE
     d_min = 200
     poisson_disk_radius = None
     exclude_regions = None
@@ -525,6 +574,9 @@ class GetSatPairs:
         - This constructor does not return a value; it configures the new instance.
         """
 
+        for old in ('r_min', 'a_max'):
+            if old in kwargs:
+                raise ValueError(f'GetSatPairs: {old} is replaced by min_angle and max_edge')
         self.df = df
         self.__dict__.update(kwargs)
 
@@ -597,7 +649,7 @@ class GetSatPairs:
                     continue
 
             t, a, p, r = get_triangulation(x0, y0)
-            g = (r >= self.r_min) * (a <= self.a_max)
+            g = good_triangles(x0, y0, t, self.max_edge, self.min_angle)
             if g[g].size == 0:
                 continue
 
@@ -654,20 +706,21 @@ def get_velocity_gradient_elems(x, y, u, a):
     ux, uy =  [i / (2 * a) for i in (ux, uy)]
     return ux, uy
 
-def sample_nextsim_pairs(r_pairs, mfl, r_min, a_max, distance_upper_bound1, distance_upper_bound2, cores):
-    sample_one_pair = SampleOnePair(mfl, r_min, a_max, distance_upper_bound1, distance_upper_bound2)
+def sample_nextsim_pairs(r_pairs, mfl, max_edge, min_angle, distance_upper_bound1, distance_upper_bound2, cores):
+    sample_one_pair = SampleOnePair(mfl, max_edge, min_angle, distance_upper_bound1, distance_upper_bound2)
     if cores <= 1:
         n_pairs = list(map(sample_one_pair, r_pairs))
-    with Pool(cores) as p:
-        n_pairs = p.map(sample_one_pair, r_pairs)
+    else:
+        with Pool(cores) as p:
+            n_pairs = p.map(sample_one_pair, r_pairs)
 
     return n_pairs
 
 class SampleOnePair:
-    def __init__(self, mfl, r_min, a_max, distance_upper_bound1, distance_upper_bound2):
+    def __init__(self, mfl, max_edge, min_angle, distance_upper_bound1, distance_upper_bound2):
         self.mfl = mfl
-        self.r_min = r_min
-        self.a_max = a_max
+        self.max_edge = max_edge
+        self.min_angle = min_angle
         self.distance_upper_bound1 = distance_upper_bound1
         self.distance_upper_bound2 = distance_upper_bound2
 
@@ -714,7 +767,7 @@ class SampleOnePair:
         y1n = y1n[idx]
 
         t0n, a0n, p0n, r0n = get_triangulation(x0n, y0n)
-        g0n = (r0n >= self.r_min) * (a0n <= self.a_max)
+        g0n = good_triangles(x0n, y0n, t0n, self.max_edge, self.min_angle)
 
         xe0n = x0n[t0n].mean(axis=1)
         ye0n = y0n[t0n].mean(axis=1)
@@ -762,11 +815,11 @@ def get_deformation_from_pair(p):
         return None
     u, v = p.get_speed()
     ux, uy, vx, vy = p.get_velocity_gradients(u, v)
-    e1, e2, e3 = get_deformation(ux, uy, vx, vy)
+    div, shear, vort, _ = invariants(ux, uy, vx, vy)
     return Defor(
-        e1=e1.astype(np.float32),
-        e2=e2.astype(np.float32),
-        e3=e3.astype(np.float32),
+        div=div.astype(np.float32),
+        shear=shear.astype(np.float32),
+        vort=vort.astype(np.float32),
         ux=ux.astype(np.float32),
         uy=uy.astype(np.float32),
         vx=vx.astype(np.float32),
@@ -774,11 +827,8 @@ def get_deformation_from_pair(p):
     )
 
 def get_deformation(ux, uy, vx, vy):
-    # deformation components
-    e1 = ux + vy
-    e2 = np.hypot((ux - vy), (uy + vx))
-    e3 = vx - uy
-    return e1, e2, e3
+    """ Divergence, maximum shear and vorticity (see pysida.deformation.invariants) """
+    return invariants(ux, uy, vx, vy)[:3]
 
 
 class DeformationToAnisotropyConnected:
@@ -808,7 +858,7 @@ class DeformationToAnisotropyConnected:
         t = p.t[g]
         x = p.x0
         y = p.y0
-        e = np.hypot(d.e1[g], d.e2[g]) * DAY_SECONDS
+        e = d.total[g]
 
         e_hi_idx = np.where(e > min_e)[0]
         t_hi = t[e_hi_idx]
@@ -945,7 +995,7 @@ class GetGLCM:
 
         g = p.g
         t = p.t
-        e = np.hypot(d.e1, d.e2) * DAY_SECONDS
+        e = d.total
 
         glcmd = []
         dist = TriNeighbours(t).get_distance_to_border()
@@ -1019,7 +1069,7 @@ def compute_moments(etot, moment_powers=(1, 2, 3), exclude_max_error_scale=True)
 def qval_on_l(x, a, b):
     return -a*x + b
 
-def pair_from_nextsim_snapshots(f0, f1, d0, d1, r_min=0.12, a_max=200e6, exclude_regions=None):
+def pair_from_nextsim_snapshots(f0, f1, d0, d1, max_edge=MAX_EDGE, min_angle=MIN_ANGLE, exclude_regions=None):
     from pynextsim.nextsim_mesh import NextsimMesh
 
     m0 = NextsimMesh(f0)
@@ -1054,7 +1104,7 @@ def pair_from_nextsim_snapshots(f0, f1, d0, d1, r_min=0.12, a_max=200e6, exclude
         y1n = y1n[~mask_exclude]
 
     t, a, p, r = get_triangulation(x0n, y0n)
-    g = (r >= r_min) * (a <= a_max)
+    g = good_triangles(x0n, y0n, t, max_edge, min_angle)
 
     t0 = Triangulation(m0.nodes_x, m0.nodes_y, m0.indices)
     try:
@@ -1067,8 +1117,11 @@ def pair_from_nextsim_snapshots(f0, f1, d0, d1, r_min=0.12, a_max=200e6, exclude
 
     return Pair(x0=x0n, x1=x1n, y0=y0n, y1=y1n, d0=d0, d1=d1, t=t, a=a, p=p, g=g)
 
-def get_velocity_gradient_nodes(x, y, u, v):
-    """ Compute velocity gradient on input nodes """
+def get_velocity_gradient_triangulated(x, y, u, v):
+    """ Triangulate nodes (x, y) and compute velocity gradients on the resulting elements
+
+    For gradients on nodes see pysida.deformation.nodal_gradients.
+    """
     # get triangule indeces, area and perimeter
     tri_i, tri_a, tri_p, tri_r = get_triangulation(x, y)
 
@@ -1080,6 +1133,13 @@ def get_velocity_gradient_nodes(x, y, u, v):
     vx, vy = get_velocity_gradient_elems(xt, yt, vt, tri_a)
 
     return ux, uy, vx, vy, tri_a, tri_p, tri_i
+
+
+def get_velocity_gradient_nodes(x, y, u, v):
+    """ Deprecated: misnamed, computes gradients on elements. Use get_velocity_gradient_triangulated """
+    warnings.warn('get_velocity_gradient_nodes is renamed to get_velocity_gradient_triangulated',
+                  DeprecationWarning, stacklevel=2)
+    return get_velocity_gradient_triangulated(x, y, u, v)
 
 
 def filter_e1(e1, e2, tria, n, min_et, use_median=False):
@@ -1147,9 +1207,9 @@ def find_mututual_nearest_neighbours(points_set1, points_set2):
     mutual_points1 = nn1_of_2[mutual_points2]
     return mutual_points1, mutual_points2
 
-def get_subset_pair(idx, x0, y0, x1, y1, d0, d1, r_min, a_max):
+def get_subset_pair(idx, x0, y0, x1, y1, d0, d1, max_edge, min_angle):
     t0, a0, p0, r0 = get_triangulation(x0[idx], y0[idx])
-    g0 = (r0 >= r_min) * (a0 <= a_max)
+    g0 = good_triangles(x0[idx], y0[idx], t0, max_edge, min_angle)
 
     pair = Pair(
         x0 = x0[idx].astype(np.float32),
@@ -1167,10 +1227,10 @@ def get_subset_pair(idx, x0, y0, x1, y1, d0, d1, r_min, a_max):
     return pair
 
 class CollocatePair:
-    def __init__(self, mfl, r_min, a_max, distance_upper_bound1, max_pair_time_diff=None):
+    def __init__(self, mfl, max_edge, min_angle, distance_upper_bound1, max_pair_time_diff=None):
         self.mfl = mfl
-        self.r_min = r_min
-        self.a_max = a_max
+        self.max_edge = max_edge
+        self.min_angle = min_angle
         self.distance_upper_bound1 = distance_upper_bound1
         self.max_pair_time_diff = max_pair_time_diff
 
@@ -1222,17 +1282,18 @@ class CollocatePair:
 
         mpi1, mpi2 = find_mututual_nearest_neighbours(np.column_stack([r.x0, r.y0]), np.column_stack([x0n, y0n]))
 
-        r_pair = get_subset_pair(mpi1, r.x0, r.y0, r.x1, r.y1, r.d0, r.d1, self.r_min, self.a_max)
-        n_pair = get_subset_pair(mpi2, x0n, y0n, x1n, y1n, nd0, nd1, self.r_min, self.a_max)
+        r_pair = get_subset_pair(mpi1, r.x0, r.y0, r.x1, r.y1, r.d0, r.d1, self.max_edge, self.min_angle)
+        n_pair = get_subset_pair(mpi2, x0n, y0n, x1n, y1n, nd0, nd1, self.max_edge, self.min_angle)
 
         return r_pair, n_pair
 
-def collocate_pairs(r_pairs, mfl, r_min, a_max, distance_upper_bound1, max_pair_time_diff=None, cores=4):
-    collocate_pair = CollocatePair(mfl, r_min, a_max, distance_upper_bound1, max_pair_time_diff)
+def collocate_pairs(r_pairs, mfl, max_edge, min_angle, distance_upper_bound1, max_pair_time_diff=None, cores=4):
+    collocate_pair = CollocatePair(mfl, max_edge, min_angle, distance_upper_bound1, max_pair_time_diff)
     if cores <= 1:
         n_pairs = list(map(collocate_pair, r_pairs))
-    with Pool(cores) as p:
-        n_pairs = p.map(collocate_pair, r_pairs)
+    else:
+        with Pool(cores) as p:
+            n_pairs = p.map(collocate_pair, r_pairs)
     return n_pairs
 
 def get_nn_distances(p):

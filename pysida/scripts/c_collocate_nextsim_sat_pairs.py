@@ -8,8 +8,8 @@ from pysida.lib import MeshFileList, collocate_pairs, BaseRunner
 class Runner(BaseRunner):
     # nominal neXtSIM mesh resolution
     resolution = 10000
-    # minimal a/p ratio
-    r_min = 0.13
+    # minimal angle of triangles, degrees (replaces r_min = 0.13)
+    min_angle = 12
     # distance from RGPS nodes to neXtSIM nodes for initial subset
     distance_upper_bound1 = 100000
     max_pair_time_diff = 2 * 60 * 60  # 2 hours in seconds
@@ -17,8 +17,8 @@ class Runner(BaseRunner):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # maximal area
-        self.a_max = 2. * self.resolution ** 2
+        # maximal edge length of triangles (replaces a_max = 2 * resolution**2)
+        self.max_edge = 2.15 * self.resolution
 
     def __call__(self, src_file, src_dir, dst_file_sat, dst_file_nextsim):
         if self.skip_processing(dst_file_sat): return dst_file_sat, dst_file_nextsim
@@ -28,8 +28,8 @@ class Runner(BaseRunner):
         pairs = collocate_pairs(
             sat_src_pairs,
             mfl,
-            self.r_min,
-            self.a_max,
+            self.max_edge,
+            self.min_angle,
             self.distance_upper_bound1,
             self.max_pair_time_diff,
             cores=self.cores

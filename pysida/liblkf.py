@@ -5,10 +5,10 @@ from matplotlib.tri import Triangulation
 import numpy as np
 import pandas as pd
 from scipy.stats import gaussian_kde
-from scipy.ndimage import distance_transform_edt
 from scipy.ndimage import gaussian_filter
 
-from pysida.lib import get_deformation
+from pysida.deformation import invariants
+from pysida.point_raster import fill_gaps
 from pysida.lkf_detection import lkf_detect_eps
 
 def fill_nan_gaps(defor, distance=5):
@@ -24,13 +24,7 @@ def fill_nan_gaps(defor, distance=5):
     defor : 2D numpy.array
         Raster with deformation field with gaps filled
     """
-    dist, indi = distance_transform_edt(
-        np.isnan(defor),
-        return_distances=True,
-        return_indices=True)
-    gpi = dist <= distance
-    r,c = indi[:,gpi]
-    defor[gpi] = defor[r,c]
+    defor[:] = fill_gaps(defor, distance)
     return defor
 
 def get_intersecting_segments(seg, max_dist=3, min_length=10):
@@ -266,7 +260,6 @@ class Rasterizer:
     fill_nan_gaps_dist = 3
     gaus_filt_size = 0.75
     gaus_filt_trunc = 1
-    daysec = 24 * 60 * 60
     res = 12500
     res_step = 2
 
@@ -279,6 +272,7 @@ class Rasterizer:
         self.n_invalid_triangles = 0
 
     def rasterize(self, pdefor):
+        """ Rasterise div, shear, vort and total deformation (1/day) of the good elements """
         eee = [
             np.zeros(self.x_grd.shape) + np.nan,
             np.zeros(self.x_grd.shape) + np.nan,
@@ -292,10 +286,9 @@ class Rasterizer:
                 (self.y_grd >= p.y0.min()) *
                 (self.y_grd <= p.y0.max())
             ))
-            if not hasattr(p, 'e3'):
-                e1, e2, e3 = get_deformation(p.ux, p.uy, p.vx, p.vy)
-                p.e3 = e3
-            e1, e2, e3, e4, t0 = [i[p.g] for i in [p.e1, p.e2, p.e3, np.hypot(p.e1, p.e2), p.t]]
+            if not hasattr(p, 'vort'):
+                p.vort = invariants(p.ux, p.uy, p.vx, p.vy)[2]
+            div, shear, vort, total, t0 = [i[p.g] for i in [p.div, p.shear, p.vort, np.hypot(p.div, p.shear), p.t]]
             tri = Triangulation(p.x0, p.y0, t0)
             try:
                 tfi = tri.get_trifinder()
@@ -308,12 +301,10 @@ class Rasterizer:
             gpi_r, gpi_c, i = [j[i >=0] for j in [gpi_r, gpi_c, i]]
             if i.size == 0:
                 continue
-            for j, e in enumerate([e1, e2, e3, e4]):
+            for j, e in enumerate([div, shear, vort, total]):
                 tmp_grd = np.zeros(self.x_grd.shape) + np.nan
                 tmp_grd[gpi_r, gpi_c] = e[i]
                 eee[j][np.isfinite(tmp_grd)] = tmp_grd[np.isfinite(tmp_grd)]
-        for j in range(4):
-            eee[j] *= self.daysec
         if self.n_invalid_triangles > 0:
             print('Failed triangulations = ', self.n_invalid_triangles)
         return eee

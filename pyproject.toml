@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pysida"
-version = "0.1.0"
+version = "0.2.0"
 description = "Utilities to analyse sea ice deformation from RGPS, Sentinel, neXtSIM, etc"
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -28,6 +28,8 @@ dependencies = [
 
 [project.optional-dependencies]
 nextsim = ["pynextsim @ git+https://github.com/nansencenter/pynextsim"]
+anim = ["tqdm"]
+test = ["pytest"]
 
 [project.urls]
 Homepage = "https://github.com/nansencenter/ice_deformation_analysis"

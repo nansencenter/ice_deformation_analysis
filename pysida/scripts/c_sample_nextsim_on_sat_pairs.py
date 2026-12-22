@@ -8,8 +8,8 @@ from pysida.lib import MeshFileList, sample_nextsim_pairs, BaseRunner
 class Runner(BaseRunner):
     # nominal neXtSIM mesh resolution
     resolution = 10000
-    # minimal a/p ratio
-    r_min = 0.13
+    # minimal angle of triangles, degrees (replaces r_min = 0.13)
+    min_angle = 12
     # distance from RGPS nodes to neXtSIM nodes for initial subset
     distance_upper_bound1 = 100000
     dub2_factor = 1.5
@@ -17,8 +17,8 @@ class Runner(BaseRunner):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # maximal area
-        self.a_max = 2. * self.resolution ** 2
+        # maximal edge length of triangles (replaces a_max = 2 * resolution**2)
+        self.max_edge = 2.15 * self.resolution
         # distance from RGPS elements to neXtSIM elements for final subset
         self.distance_upper_bound2 = self.resolution * self.dub2_factor
 
@@ -31,8 +31,8 @@ class Runner(BaseRunner):
         n_pairs = sample_nextsim_pairs(
             r_pairs,
             mfl,
-            self.r_min,
-            self.a_max,
+            self.max_edge,
+            self.min_angle,
             self.distance_upper_bound1,
             self.distance_upper_bound2,
             cores=self.cores
