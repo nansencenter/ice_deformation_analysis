@@ -5,7 +5,7 @@ from matplotlib.tri import Triangulation
 import numpy as np
 import pandas as pd
 from scipy.stats import gaussian_kde
-from scipy.ndimage.morphology import distance_transform_edt
+from scipy.ndimage import distance_transform_edt
 from scipy.ndimage import gaussian_filter
 
 from pysida.lib import get_deformation

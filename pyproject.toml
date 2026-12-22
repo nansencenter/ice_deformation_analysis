@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pysida"
+version = "0.1.0"
+description = "Utilities to analyse sea ice deformation from RGPS, Sentinel, neXtSIM, etc"
+readme = "README.md"
+license = {file = "LICENSE"}
+authors = [{name = "Anton Korosov"}]
+requires-python = ">=3.9"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Atmospheric Science",
+]
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas",
+    "matplotlib",
+    "scikit-image",
+    "cartopy",
+]
+
+[project.optional-dependencies]
+nextsim = ["pynextsim @ git+https://github.com/nansencenter/pynextsim"]
+
+[project.urls]
+Homepage = "https://github.com/nansencenter/ice_deformation_analysis"
+Repository = "https://github.com/nansencenter/ice_deformation_analysis"
+DOI = "https://zenodo.org/doi/10.5281/zenodo.13301868"
+
+[tool.setuptools.packages.find]
+include = ["pysida*"]
