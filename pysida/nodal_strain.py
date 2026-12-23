@@ -1,4 +1,4 @@
-"""Strain rates and accumulated strain on the nodes of trajectories.
+"""Strain rates and window-averaged strain rates on the nodes of trajectories.
 
 Unlike the element-based code in pysida.lib, which gives one value per triangle,
 here every observation of a trajectory (a node) gets its own strain rate: the
@@ -13,8 +13,8 @@ of observation times, so every pair is triangulated once:
             between -> used for triangulation
 
 Input is a table of trajectories in the layout of pysida.trajectories
-(trajectory_id, time, x, y). Units: x, y in m; time steps in days; rates in 1/day;
-accumulated strain is dimensionless.
+(trajectory_id, time, x, y). Units: x, y in m; time steps in days; all rates,
+including the window averages, in 1/day.
 
 Pipeline:
   compute_strain_rates -> mask_bad_rates -> windowed_strain
@@ -28,7 +28,7 @@ from pysida.trajectories import TRAJ, TIME, X, Y
 
 # Strain-rate invariants (1/day) written by compute_strain_rates
 RATE_VARS = ["div", "shear", "vort", "total"]
-# Accumulated-strain invariants (dimensionless) written by windowed_strain
+# Invariants of the window-averaged velocity gradients (1/day) written by windowed_strain
 STRAIN_VARS = ["strain_div", "strain_shear", "strain_vort", "strain_total"]
 
 
@@ -129,15 +129,21 @@ def mask_bad_rates(rates, min_n_tri=3, min_dt=0.04, min_snr=0.05, max_std=2.0, s
 
 
 def windowed_strain(d, window=3.0, min_coverage=0.5, traj=None):
-    """Strain accumulated in a centred window (days) at every observation.
+    """Mean strain rate (1/day) in a centred window (days) at every observation.
 
     d: output of compute_strain_rates (or mask_bad_rates), in the same row order.
     The integral of a piecewise-constant rate is piecewise linear, so the window is a
     difference of two interpolated cumulative values. Steps that straddle a window
-    edge contribute in proportion to their overlap. Where less than min_coverage of
-    the window has valid rates, the strain is NaN.
+    edge contribute in proportion to their overlap. The integral is divided by the time
+    with valid rates (coverage * window), so gaps do not bias the mean towards zero.
+    Where less than min_coverage of the window has valid rates, the result is NaN.
+    The gradients are averaged before the invariants are computed, so opposite
+    deformation within the window cancels.
 
-    Adds strain_div, strain_shear, strain_vort, strain_total and coverage.
+    Overwrites ux, uy, vx, vy with their window means and adds their invariants
+    strain_div, strain_shear, strain_vort, strain_total, and coverage. The *_std columns
+    and div, shear, vort, total still describe the single step ending at each row.
+    Do not pass the output back in: it would be averaged twice.
     """
     d = d.copy()
     tid = pd.factorize(d[traj or d.attrs.get("traj", TRAJ)])[0]
@@ -158,7 +164,10 @@ def windowed_strain(d, window=3.0, min_coverage=0.5, traj=None):
     hi = np.minimum(t + window / 2, t[last][tid]) + off
     W = np.column_stack([np.interp(hi, t + off, col) - np.interp(lo, t + off, col) for col in cum.T])
     cover = W[:, 4] / window
-    E = np.where((cover >= min_coverage)[:, None], W[:, :4], np.nan)
+    ok = (cover >= min_coverage) & (cover > 0)
+    E = np.full((len(d), 4), np.nan)
+    E[ok] = W[ok, :4] / W[ok, 4:]
+    d[GRAD] = E
     for name, val in zip(STRAIN_VARS, invariants(*E.T)):
         d[name] = val
     d["coverage"] = cover

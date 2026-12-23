@@ -41,7 +41,7 @@ from pysida import trajectories as tr, nodal_strain as ns, point_raster as pr, a
 points = tr.from_limosat(df)            # or tr.from_nextsim_drifters(df), tr.from_rgps(df)
 rates = ns.compute_strain_rates(points)  # div, shear, vort, total (1/day) on the row where a step ends
 rates = ns.mask_bad_rates(rates)         # NaN where n_tri, dt, SNR or gradient std fail
-strain = ns.windowed_strain(rates, window=1.0)   # strain_div, strain_shear, ... (dimensionless)
+strain = ns.windowed_strain(rates, window=1.0)   # window-mean strain_div, strain_shear, ... (1/day)
 
 t = strain.time.min().ceil("D")
 pts = tr.subset_at_time(strain, t, ns.STRAIN_VARS + ns.GRAD_STD)  # interpolated to t

@@ -37,11 +37,29 @@ def test_windowed_strain_constant_rate():
     # pure shear u = b y: the gradient is constant in time
     b = 0.02
     r = ns.compute_strain_rates(make_trajectories(0, b, 0, 0), max_edge=30e3)
-    s = ns.windowed_strain(r, window=1.0, min_coverage=1.0)
-    full = s["coverage"] >= 1 - 1e-9
-    assert full.sum() > 0
-    # constant rate * full 1-day window -> strain equals the rate in 1/day
-    assert np.allclose(s.loc[full, "strain_div"], 0, atol=1e-12)
-    assert np.allclose(s.loc[full, "strain_shear"], b)
-    assert np.allclose(s.loc[full, "strain_vort"], -b)
-    assert s.loc[~full & (s["coverage"] < 1.0), "strain_div"].isna().all()
+    # the mean of a constant rate is that rate, whatever the window and the coverage
+    for window in (0.5, 1.0, 2.0):
+        for min_coverage in (0.0, 0.3, 1.0):
+            s = ns.windowed_strain(r, window=window, min_coverage=min_coverage)
+            ok = (s["coverage"] >= min_coverage) & (s["coverage"] > 0)
+            assert np.allclose(s.loc[ok, "strain_div"], 0, atol=1e-12)
+            assert np.allclose(s.loc[ok, "strain_shear"], b)
+            assert np.allclose(s.loc[ok, "strain_vort"], -b)
+            assert np.allclose(s.loc[ok, GRAD].to_numpy(), [0, b, 0, 0], atol=1e-12)
+            assert s.loc[~ok, GRAD + ns.STRAIN_VARS].isna().all().all()
+    s = ns.windowed_strain(r, window=1.0, min_coverage=0.3)
+    assert (s["coverage"] >= 1 - 1e-9).any()
+    assert s["coverage"].between(0.3, 0.99).any()  # partial windows are exercised
+
+
+def test_windowed_strain_overwrites_gradients(linear_trajectories):
+    # gradients vary in time, so window means differ from the per-step values
+    r = ns.compute_strain_rates(linear_trajectories, max_edge=30e3)
+    before = r.copy()
+    s = ns.windowed_strain(r, window=2.0)
+    assert r.equals(before)  # input is untouched
+    ok = s["strain_div"].notna() & r["ux"].notna()
+    assert not np.allclose(s.loc[ok, GRAD], r.loc[ok, GRAD])
+    for name, val in zip(ns.STRAIN_VARS, invariants(*s[GRAD].to_numpy().T)):
+        assert np.allclose(s[name], val, equal_nan=True)
+    assert s[ns.RATE_VARS + ns.GRAD_STD].equals(r[ns.RATE_VARS + ns.GRAD_STD])
