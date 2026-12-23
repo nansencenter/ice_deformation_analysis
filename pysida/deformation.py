@@ -92,6 +92,43 @@ def element_gradients(x, y, u, v, tri):
     return ddx[:, 0], ddy[:, 0], ddx[:, 1], ddy[:, 1]
 
 
+def isolated_points(x0, y0, x1, y1, max_misfit, max_edge=MAX_EDGE, min_ratio=2.0):
+    """Points that do not move with their neighbours, most likely wrong matches: boolean mask (n,).
+
+    The misfit of a point is the second smallest difference between its displacement and those of its
+    neighbours: the point moves differently from all of them but one. Points beside a crack have a small
+    misfit, because they still move with the neighbours on their own side. A point is marked if its misfit
+    exceeds max_misfit (m) and also min_ratio times the scatter among the neighbours themselves (median
+    distance from their median displacement), which spares real motion in strongly deforming ice.
+
+    Neighbours are connected by a Delaunay edge of at most max_edge (m) at the first time; points with
+    fewer than 3 neighbours are not tested. x0, y0: positions at the first time; x1, y1: the same points
+    at the second time (m).
+    """
+    x0, y0, x1, y1 = (np.asarray(a, float) for a in (x0, y0, x1, y1))
+    n = len(x0)
+    mask = np.zeros(n, bool)
+    if n < 4:
+        return mask
+    try:
+        start, j = Delaunay(np.column_stack([x0 - x0.mean(), y0 - y0.mean()])).vertex_neighbor_vertices
+    except QhullError:  # e.g. collinear points
+        return mask
+    i = np.repeat(np.arange(n), np.diff(start))  # the neighbours of point i are j
+    near = np.hypot(x0[i] - x0[j], y0[i] - y0[j]) <= max_edge
+    i, j = i[near], j[near]
+    count = np.bincount(i, minlength=n)
+    first = np.cumsum(count) - count
+    u, v = x1 - x0, y1 - y0
+    alike = np.bincount(i, np.hypot(u[i] - u[j], v[i] - v[j]) <= max_misfit, n)  # neighbours that move alike
+    for k in np.flatnonzero((count >= 3) & (alike <= 1)):
+        un, vn = u[j[first[k]:first[k] + count[k]]], v[j[first[k]:first[k] + count[k]]]
+        misfit = np.sort(np.hypot(un - u[k], vn - v[k]))[1]
+        scatter = np.median(np.hypot(un - np.median(un), vn - np.median(vn)))
+        mask[k] = misfit > min_ratio * scatter
+    return mask
+
+
 def nodal_gradients(x0, y0, x1, y1, dt, max_edge=MAX_EDGE, min_angle=MIN_ANGLE):
     """Area-weighted nodal velocity gradients for one pair of observations of the same nodes.
 

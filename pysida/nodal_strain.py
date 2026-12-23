@@ -23,7 +23,8 @@ Pipeline:
 import numpy as np
 import pandas as pd
 
-from pysida.deformation import GRAD, GRAD_STD, MAX_EDGE, MIN_ANGLE, invariants, nodal_gradients
+from pysida.deformation import (GRAD, GRAD_STD, MAX_EDGE, MIN_ANGLE, invariants, isolated_points,
+                                nodal_gradients)
 from pysida.trajectories import TRAJ, TIME, X, Y
 
 # Strain-rate invariants (1/day) written by compute_strain_rates
@@ -33,11 +34,15 @@ STRAIN_VARS = ["strain_div", "strain_shear", "strain_vort", "strain_total"]
 
 
 def compute_strain_rates(df, traj=TRAJ, x=X, y=Y, time=TIME, max_edge=MAX_EDGE,
-                         min_angle=MIN_ANGLE, min_dt=0.0, max_dt=np.inf):
+                         min_angle=MIN_ANGLE, min_dt=0.0, max_dt=np.inf, max_misfit=None):
     """One strain rate per trajectory step, stored on the row where the step ENDS.
 
     max_edge (m), min_angle (deg): triangle quality limits (pysida.deformation.good_triangles)
     min_dt, max_dt (days): steps outside this range are left as NaN
+    max_misfit (m): filter of wrong matches. Steps in which a point moves more than this
+        differently from its neighbours (see pysida.deformation.isolated_points) are left as
+        NaN and do not enter the rates of the neighbours. The number of these steps is stored
+        in attrs["n_isolated"]. None: no filter
     Numeric time must be in days.
 
     Returns a copy of df sorted by trajectory and time with the columns
@@ -70,12 +75,19 @@ def compute_strain_rates(df, traj=TRAJ, x=X, y=Y, time=TIME, max_edge=MAX_EDGE,
     pairs, first = np.unique(key[o], return_index=True)
 
     G, S, cnt = np.full((len(d), 4), np.nan), np.full((len(d), 4), np.nan), np.zeros(len(d), int)
+    n_isolated = 0
     for pair, target in zip(pairs, np.split(end, first[1:])):
         a, b = divmod(pair, len(times))
         ra, rb = rows_of[a], rows_of[b]
         # support: trajectories present on both images
         common, ia, ib = np.intersect1d(tid[ra], tid[rb], assume_unique=True, return_indices=True)
         ra, rb = ra[ia], rb[ib]
+        if max_misfit is not None:
+            keep = ~isolated_points(X_[ra], Y_[ra], X_[rb], Y_[rb], max_misfit, max_edge)
+            common, ra, rb = common[keep], ra[keep], rb[keep]
+            kept = np.isin(tid[target], common)
+            n_isolated += np.count_nonzero(~kept)
+            target = target[kept]
         g, c, sd = nodal_gradients(X_[ra], Y_[ra], X_[rb], Y_[rb], days[b] - days[a], max_edge, min_angle)
         pos = np.searchsorted(common, tid[target])
         G[target], S[target], cnt[target] = g[pos], sd[pos], c[pos]
@@ -85,7 +97,7 @@ def compute_strain_rates(df, traj=TRAJ, x=X, y=Y, time=TIME, max_edge=MAX_EDGE,
     d[GRAD_STD] = S
     for name, val in zip(RATE_VARS, invariants(*G.T)):
         d[name] = val
-    d.attrs.update(n_pairs=len(pairs), traj=traj)
+    d.attrs.update(n_pairs=len(pairs), n_isolated=n_isolated, traj=traj)
     return d
 
 

@@ -61,3 +61,36 @@ def test_nodal_gradients_linear_field():
 def test_nodal_gradients_degenerate():
     g, n, sd = dfm.nodal_gradients(np.arange(5.), np.zeros(5), np.arange(5.), np.zeros(5), 1.0)
     assert np.isnan(g).all() and (n == 0).all()
+
+
+def _blocks():
+    """Points on a jittered 8 km grid; the block x > 60 km slides 3 km northwards along the crack."""
+    rng = np.random.default_rng(3)
+    gx, gy = np.meshgrid(np.arange(0, 120e3, 8e3), np.arange(0, 120e3, 8e3))
+    x, y = gx.ravel() + rng.normal(0, 500, gx.size), gy.ravel() + rng.normal(0, 500, gx.size)
+    return x, y, np.full(x.size, 5e3), np.where(x > 60e3, 3e3, 0.)
+
+
+def test_isolated_points_keeps_cracks():
+    x, y, u, v = _blocks()
+    assert not dfm.isolated_points(x, y, x + u, y + v, max_misfit=1000).any()
+
+
+def test_isolated_points_finds_wrong_matches():
+    x, y, u, v = _blocks()
+    inside = np.flatnonzero((x > 10e3) & (x < 100e3) & (y > 10e3) & (y < 100e3))
+    wrong = inside[[5, 40, 75]]  # far from each other
+    u[wrong] += 4e3
+    mask = dfm.isolated_points(x, y, x + u, y + v, max_misfit=1000)
+    assert np.flatnonzero(mask).tolist() == wrong.tolist()  # and none of their neighbours
+    assert not dfm.isolated_points(x, y, x + u, y + v, max_misfit=5000).any()
+
+
+def test_isolated_points_needs_neighbours():
+    x = np.array([0, 10e3, 0, 200e3, 210e3])
+    y = np.array([0, 0, 10e3, 0, 0.])
+    u = np.array([0, 0, 0, 0, 9e3])
+    assert not dfm.isolated_points(x, y, x + u, y, max_misfit=1000).any()      # too few neighbours
+    assert not dfm.isolated_points(x[:3], y[:3], x[:3], y[:3], 1000).any()
+    line = np.arange(5.)
+    assert not dfm.isolated_points(line, 0 * line, line, 0 * line, 1000).any()  # collinear

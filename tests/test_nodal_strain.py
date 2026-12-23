@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 
 from pysida import nodal_strain as ns
 from pysida.deformation import GRAD, invariants
@@ -63,3 +64,24 @@ def test_windowed_strain_overwrites_gradients(linear_trajectories):
     for name, val in zip(ns.STRAIN_VARS, invariants(*s[GRAD].to_numpy().T)):
         assert np.allclose(s[name], val, equal_nan=True)
     assert s[ns.RATE_VARS + ns.GRAD_STD].equals(r[ns.RATE_VARS + ns.GRAD_STD])
+
+
+def test_wrong_match_filter(linear_trajectories):
+    good = ns.compute_strain_rates(linear_trajectories, max_edge=30e3)
+    # no wrong matches: the filter changes nothing
+    same = ns.compute_strain_rates(linear_trajectories, max_edge=30e3, max_misfit=5e3)
+    assert same.attrs["n_isolated"] == 0 and same.equals(good)
+
+    # one wrong position in the middle of the grid spoils the two steps before and after it
+    bad = linear_trajectories.copy()
+    row = bad.index[bad["trajectory_id"] == 210][3]
+    bad.loc[row, "x"] += 9e3
+    spoiled = ns.compute_strain_rates(bad, max_edge=30e3)
+    clean = ns.compute_strain_rates(bad, max_edge=30e3, max_misfit=5e3)
+    pd.testing.assert_index_equal(clean.index, good.index)
+    changed = lambda r: ~np.isclose(r[GRAD], good[GRAD], equal_nan=True).all(axis=1)
+    lost = clean["ux"].isna() & good["ux"].notna()
+    assert clean.attrs["n_isolated"] == 2
+    assert set(clean.loc[lost, "trajectory_id"]) == {210}
+    assert changed(spoiled).sum() > 5            # the neighbours are affected without the filter
+    assert not changed(clean)[~lost].any()       # and get the right rates with it
